@@ -7,6 +7,7 @@ the paper (Section 3.3) in place of S23's.
 Inputs  (from generate_profiles.py, in the working directory)
     {label}_DMs.npy, {label}_I_{dt}us.npy
     {label}_zap.txt (if present)         the zapped channels, unless --zap/--zap_edges are given
+    with --noise offpulse --offpulse FILE: off-pulse frequency-summed intensity (.npy)
 Outputs
     {label}_structure_summaryfile.txt    k_c, d_fit +- sigma_DM, Sp_max +- sigma_S, diagnostics and
                                          warnings
@@ -23,9 +24,9 @@ import numpy as np
 # Run from a checkout without installing.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from shrine2 import check_trial_dms, choose_kc, dm_uncertainty
-from shrine2.noise import high_mode_noise
+from shrine2.noise import high_mode_noise, noise_variance, offpulse_covariance
 from shrine2.profiles import channel_delays, parse_zapped_channels
-from shrine2.structure import smooth
+from shrine2.structure import smooth, structure_parameter
 from shrine2.summary import write_structure_summary
 
 
@@ -70,6 +71,62 @@ def choose_kc_from_flags(I, args, verbose=False):
         warnings.append(f"forced k_c = {kc} is below the automatic {kc_auto}: sigma_t^2 may "
                         "include burst power, which overestimates sigma_S and sigma_DM")
     return kc, note, warnings
+
+
+def noise_covariance_from_flags(I, kc, args, verbose=False):
+    """Cov(n) for dm_uncertainty from --noise: None for white noise (sigma_t^2 estimated from the
+    profile, the default), or, with --noise offpulse, the full Cov(n) of stationary noise correlated
+    between samples, estimated away from the burst (noise.offpulse_covariance; paper Sec. 5.3).
+
+    The off-pulse data are either --offpulse FILE (frequency-summed intensity, same channels, time
+    resolution and scaling as the profiles; one segment per row if 2-D) or --offpulse_range A B,
+    samples A to B-1 of the profile at d_max, which must lie away from the burst.
+
+    Args:
+        I: I(d_j, t), shape (n_d, N).
+        kc: filter cutoff k_c.
+        args: the parsed flags; uses --noise, --offpulse, --offpulse_range and --max_lag.
+        verbose: print what was used.
+    Returns:
+        cov_n: None, or Cov(n), shape (N, N).
+        note: str, the noise model, for the summary file.
+        warnings: list of str.
+    """
+    if args.noise == "white":
+        return None, "white (sigma_t^2 from the profile at d_max, Sec. 3.3.2)", []
+
+    N = I.shape[1]
+    j_max = int(np.argmax(structure_parameter(I, kc)))
+    if args.offpulse is not None:
+        x = np.load(args.offpulse)
+        source = args.offpulse
+    elif args.offpulse_range is not None:
+        a, b = args.offpulse_range
+        if not 0 <= a < b <= N:
+            raise SystemExit(f"--offpulse_range {a} {b} must lie within 0..{N}")
+        x = I[j_max, a:b]
+        source = f"samples {a}-{b - 1} of the profile at d_max"
+    else:
+        raise SystemExit("--noise offpulse needs --offpulse FILE or --offpulse_range A B")
+
+    cov_n = offpulse_covariance(x, N, args.max_lag)
+    var_off = cov_n[0, 0]
+    rho1 = cov_n[0, 1] / var_off
+    note = (f"off-pulse, correlated between samples (Sec. 5.3): Cov(n) from {source}; "
+            f"variance {var_off:.4g}, lag-1 correlation {rho1:.3f}")
+    if verbose:
+        print(f"  Cov(n) (--noise offpulse): from {source}, variance {var_off:.4g}, "
+              f"lag-1 correlation {rho1:.3f}")
+
+    # Off-pulse data miss self-noise. Compare with sigma_t^2 at the burst's peak, from the profile.
+    warnings = []
+    sig2_peak = noise_variance(I[j_max], kc).max()
+    if sig2_peak > 1.2 * var_off:
+        warnings.append(f"the profile's noise variance at the burst ({sig2_peak:.4g}) exceeds the "
+                        f"off-pulse variance ({var_off:.4g}) by {sig2_peak / var_off:.2f}x, perhaps "
+                        "self-noise, which the off-pulse Cov(n) leaves out: sigma_S and sigma_DM "
+                        "may be underestimated")
+    return cov_n, note, warnings
 
 
 def save_plots(res, I, Sx, args):
@@ -134,12 +191,16 @@ def run_structure_maximisation(I, d, args, zap, extra_warnings=()):
           f"({len(zap)} zapped), dt_nu from {dt_nu.min():.4g} to {dt_nu.max():.4g} samples "
           f"per pc cm^-3")
 
-    # The structure-maximising DM and sigma_DM (Section 3.3).
-    res = dm_uncertainty(I, d, kc, dt_nu, share, verbose=True)
+    # Cov(n): white (default) or estimated off-pulse (--noise offpulse).
+    cov_n, noise_note, noise_warnings = noise_covariance_from_flags(I, kc, args, verbose=True)
 
-    # Warnings, in the order they go in the summary file: the zapped channels, k_c, the trial DMs.
+    # The structure-maximising DM and sigma_DM (Section 3.3).
+    res = dm_uncertainty(I, d, kc, dt_nu, share, cov_n=cov_n, verbose=True)
+
+    # Warnings, in the order they go in the summary file: the zapped channels, k_c, the noise
+    # model, the trial DMs.
     grid_warnings, grid = check_trial_dms(res)
-    warnings = list(extra_warnings) + kc_warnings + grid_warnings
+    warnings = list(extra_warnings) + kc_warnings + noise_warnings + grid_warnings
 
     # A burst too faint for structure maximisation: the filtered noise is not small compared with
     # the structure (sqrt(<||e||^2>)/Sp > 0.3, Secs. 3.4, 5.2), or the curvature is poorly determined
@@ -158,7 +219,7 @@ def run_structure_maximisation(I, d, args, zap, extra_warnings=()):
     Sx = smooth(I, res["kc"])
     np.save(f"{args.label}_I_smooth_{args.dt}us.npy", Sx)
     write_structure_summary(f"{args.label}_structure_summaryfile.txt", res, args.label, args.dt,
-                            args.DM, kc_note, warnings, grid, args.save_all, zap)
+                            args.DM, kc_note, warnings, grid, args.save_all, zap, noise_note)
     if args.save_all:
         save_plots(res, I, Sx, args)
 
@@ -198,6 +259,33 @@ def main():
     run_structure_maximisation(I, d, args, zap, zap_warnings)
 
 
+def add_noise_flags(parser):
+    """The flags that choose Cov(n): --noise, --offpulse, --offpulse_range, --max_lag. Shared with
+    optimise_dm.py.
+
+    Args:
+        parser: an argparse.ArgumentParser.
+    """
+    parser.add_argument("--noise", choices=["white", "offpulse"], default="white",
+                        help="Noise model for sigma_S and sigma_DM: white (sigma_t^2 estimated from "
+                             "the profile, follows self-noise) or offpulse (full Cov(n) of "
+                             "stationary noise correlated between samples, estimated away from the "
+                             "burst; needs --offpulse or --offpulse_range). Paper Sec. 5.3.")
+    parser.add_argument("--offpulse", type=str, default=None,
+                        help="With --noise offpulse: .npy of off-pulse frequency-summed intensity "
+                             "(same channels, time resolution and scaling as the profiles); 1-D, "
+                             "or 2-D with one segment per row.")
+    parser.add_argument("--offpulse_range", type=int, nargs=2, default=None, metavar=("A", "B"),
+                        help="With --noise offpulse: use samples A to B-1 of the profile at d_max, "
+                             "which must lie away from the burst.")
+    parser.add_argument("--max_lag", type=int, default=None,
+                        help="With --noise offpulse: largest lag of the autocovariance, in samples "
+                             "(default: min(N - 1, segment length // 4)).\n"
+                             "Set it to a few times the noise's correlation length. \n"
+                             "For example, if the noise decorrelates within about 10 samples, --max_lag 30 is plenty.\n"
+                             "Too small cuts off real correlation. Too large adds noise.")
+
+
 def get_args():
     """Parse the command-line flags.
 
@@ -232,6 +320,7 @@ def get_args():
     parser.add_argument("--zap_edges", type=int, default=0,
                         help="Leave out the first and last N channel indices "
                              "(1 = channels 0 and 335)")
+    add_noise_flags(parser)
     return parser.parse_args()
 
 

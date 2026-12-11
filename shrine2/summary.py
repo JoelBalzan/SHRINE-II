@@ -6,7 +6,7 @@ optimise_dm.py); write_sn_summary writes {label}_SN_summaryfile.txt (maximise_sn
 
 
 def write_structure_summary(path, res, label, dt, DM, kc_note, warnings, grid, saving=False,
-                            zap=()):
+                            zap=(), noise_note="white (sigma_t^2 from the profile at d_max, Sec. 3.3.2)"):
     """Write the structure-maximisation summary file, {label}_structure_summaryfile.txt, for a
     result of estimate.dm_uncertainty: k_c, d_fit +- sigma_DM, Sp_max +- sigma_S, the diagnostics
     and the warnings.
@@ -22,6 +22,7 @@ def write_structure_summary(path, res, label, dt, DM, kc_note, warnings, grid, s
         grid: (d_low, d_high, step) from check_trial_dms, or None.
         saving: whether plots were saved (-s).
         zap: the channels left out of the profiles.
+        noise_note: the noise model used for sigma_S and sigma_DM (--noise).
     """
     # The zapped channel indices as text, separated by spaces ("none" if there are none).
     zap_words = []
@@ -41,6 +42,7 @@ def write_structure_summary(path, res, label, dt, DM, kc_note, warnings, grid, s
         out.write(f"kc: {res['kc']}\t//{kc_note}\n")
         out.write(f"Initial DM: {DM}\n")
         out.write(f"Zapped channels: {zap_text}\n")
+        out.write(f"Noise model: {noise_note}\n")
 
         # The structure-maximising delta DM and its uncertainty, with the fit's diagnostics.
         if res["ok"]:

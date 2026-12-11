@@ -1,10 +1,11 @@
 """The profile-noise variance sigma_t^2 and the structure parameter uncertainty sigma_S.
 
 Paper: Section 3.3.2 (sigma_t^2), Section 3.1 (Eqs. sigSgen, sigS) and Section 5.3 (noise
-correlated between samples, with Cov(n) given).
+correlated between samples, with Cov(n) given, e.g. from offpulse_covariance).
 """
 import numpy as np
 from scipy.fft import dct, idct
+from scipy.linalg import toeplitz
 from scipy.ndimage import uniform_filter1d
 
 from .structure import filter_response
@@ -126,3 +127,46 @@ def filtered_noise_ratio(cov_n, kc, Sp):
 
     mean_square_e = np.sum(lam * f**2 * P)
     return np.sqrt(mean_square_e) / Sp
+
+
+def offpulse_covariance(x, N, max_lag=None):
+    """Cov(n) of the frequency-summed profile noise, shape (N, N), for stationary noise that may
+    be correlated between samples, from data away from the burst (Sec. 5.3).
+
+    The autocovariance r_k of the off-pulse data (each segment with its mean removed) is
+    estimated with the biased estimator, r_k = sum_t x_t x_{t+k} / (number of samples), tapered by
+    the triangle 1 - k/(max_lag + 1) and set to zero beyond max_lag, and Cov(n) is the Toeplitz
+    matrix with first row r_k. Both the biased estimate and the triangle are positive
+    semi-definite sequences, so their product is too, and the matrix is a valid covariance.
+
+    The data must be the frequency-summed intensity with the same channels (zapping), time
+    resolution and scaling as the profiles I(d_j, t). Being away from the burst, they do not
+    include self-noise: during a bright burst the noise variance is larger than this estimate.
+
+    Args:
+        x: off-pulse data, shape (L,) for one segment or (n_seg, L) for several.
+        N: number of samples per profile.
+        max_lag: largest lag kept, in samples; None for min(N - 1, L // 4).
+    Returns:
+        Cov(n), shape (N, N), in the units of x squared.
+    """
+    x = np.atleast_2d(np.asarray(x, float))
+    n_seg, L = x.shape
+    if L < 8:
+        raise ValueError(f"the off-pulse segments hold {L} samples; need at least 8")
+    if max_lag is None:
+        max_lag = min(N - 1, L // 4)
+    if not 0 <= max_lag < min(N, L):
+        raise ValueError(f"max_lag = {max_lag} must lie in 0..{min(N, L) - 1}")
+
+    # The biased autocovariance, from every segment, each with its mean removed.
+    x = x - x.mean(axis=1, keepdims=True)
+    r = np.zeros(max_lag + 1)
+    for k in range(max_lag + 1):
+        r[k] = np.sum(x[:, : L - k] * x[:, k:])
+    r /= n_seg * L
+
+    # The triangular taper, zero beyond max_lag.
+    first_row = np.zeros(N)
+    first_row[: max_lag + 1] = r * (1 - np.arange(max_lag + 1) / (max_lag + 1))
+    return toeplitz(first_row)

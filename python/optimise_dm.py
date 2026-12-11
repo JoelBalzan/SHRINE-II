@@ -23,7 +23,7 @@ from generate_profiles import trial_dms, write_zap_file
 from maximise_sn import kc_for_sn
 from maximise_sn import print_sn_result
 from maximise_sn import write_sn_outputs
-from maximise_structure import run_structure_maximisation
+from maximise_structure import add_noise_flags, run_structure_maximisation
 from shrine2.profiles import crop_voltages, make_profiles, parse_zapped_channels
 from shrine2.snr import maximise_sn
 
@@ -115,6 +115,7 @@ def get_args():
     parser.add_argument("--sn_only", action="store_true", default=False,
                         help="Find only the S/N-maximising delta DM (no structure maximisation); "
                              "for very low S/N bursts")
+    add_noise_flags(parser)
     return parser.parse_args()
 
 

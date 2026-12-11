@@ -44,8 +44,10 @@ F_REF = 919.5  # reference frequency of the channel delays, MHz
 
 # The validation bursts and S/N of Section 4, with the number of noise realisations and the seed
 # of each case (the seeds of the original runs, so the noise realisations are the same).
-SNRS = [15, 25, 40, 70, 120, 200]
+SNRS = [5, 10, 15, 25, 40, 70, 120, 200]
 CASES = {
+    ("single", 5): (500, 321), ("single", 10): (500, 322),
+    ("double", 5): (500, 323), ("double", 10): (500, 324),
     ("single", 15): (500, 302), ("single", 25): (500, 312), ("single", 40): (1000, 301),
     ("single", 70): (500, 313), ("single", 120): (500, 303), ("single", 200): (500, 314),
     ("double", 15): (500, 315), ("double", 25): (500, 304), ("double", 40): (1000, 311),
@@ -341,6 +343,16 @@ def pilot(I0, dt_nu, sc, rng, n_kc=5):
     norm_a = structure_parameter(dedisperse_grid(I0, start, step, n, dt_nu), kc)
     d_peak = start + step * np.argmax(norm_a)
     grid = (d_peak - 60 * d1, d1 / 2, 241)
+    # At low S/N the sigma_S window can be wider than this; widen the first guess until it fits
+    # (only the S/N = 5 and 10 cases need this, so the other cases are unchanged).
+    for widen in range(6):
+        d = grid[0] + grid[1] * np.arange(grid[2])
+        try:
+            noiseless_fit(dedisperse_grid(I0, *grid, dt_nu), d, kc, dt_nu, sig2)
+            break
+        except RuntimeError:
+            half = 60 * d1 * 2 ** (widen + 1)
+            grid = (d_peak - half, grid[1] * 2, 241)
 
     # Refine: fit on the current trial DMs, then space them by the new sigma_DM / 6.
     sig_DM_old = np.inf

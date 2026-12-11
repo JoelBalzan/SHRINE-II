@@ -1,10 +1,9 @@
 """Figure 7 (fig:s23_val, Section 4.1): validation on the simulated bursts.
 
 (a, b) the distribution of d_fit - d_0 over the realisations at S/N = 40 for one (a) and two (b)
-components (insets: the noiseless frequency-summed profiles), with the median S23 interval, the median
-sigma_S crossing range and a Gaussian of width the median quoted sigma_DM;
+components (insets: the noiseless frequency-summed profiles), with the median S23 interval and a Gaussian of width the median quoted sigma_DM;
 (c, d) the median quoted uncertainty of the DM (c) and of Sp (d) divided by the scatter over the realisations (sigma(d_fit) for the DM, sigma(S)/<S> for S),
-against S/N, for this work, the sigma_S crossing range (c only) and S23. Arrows mark S23 intervals that
+against S/N, for this work and S23. Arrows mark S23 intervals that
 reached the end of their trial DMs in more than 5% of realisations (lower limits).
 From the results of run_mc.py, through summarise.case_numbers.
 
@@ -32,6 +31,20 @@ from summarise import case_numbers  # noqa: E402
 NEW, OLD = IBM_PALETTE[1], IBM_PALETTE[2]  # this work (purple), S23 (magenta)
 BAR, PROF = IBM_PALETTE[3], "k"  # Monte Carlo histogram (orange), profiles (black)
 CROSS = IBM_PALETTE[0]  # sigma_S crossing range (blue)
+ZOOM_LO = 0.75  # bottom of the zoomed panels (e, f)
+
+
+def _arrow(direction):
+    """A closed arrow-shaped marker (shaft and head), pointing up (+1) or down (-1), so that it can be
+    filled (1C) or open (2C) like the other markers."""
+    from matplotlib.path import Path
+    v = np.array([(-0.12, -1.0), (0.12, -1.0), (0.12, 0.2), (0.45, 0.2), (0.0, 1.0), (-0.45, 0.2),
+                  (-0.12, 0.2), (-0.12, -1.0)])
+    v[:, 1] *= direction
+    return Path(v, [Path.MOVETO] + [Path.LINETO] * 6 + [Path.CLOSEPOLY])
+
+
+ARROW_UP, ARROW_DOWN = _arrow(1), _arrow(-1)
 LABELS = dict(new="This work", cross=r"$\sigma_{\mathcal{S}}$ crossings", s23="S23")
 
 
@@ -48,15 +61,12 @@ def hist_panel(ax, tag, title, legend=True):
     ax.axvspan(-s23, s23, color=OLD, alpha=0.08, lw=0, zorder=0)
     for v in (-s23, s23):
         ax.axvline(v, color=OLD, lw=1.0, ls="--", zorder=1)
-    for v in (-h_cross, h_cross):
-        ax.axvline(v, color=CROSS, lw=1.2, ls=":", zorder=1)
     bins = np.linspace(-4 * sig, 4 * sig, 25)
     ax.hist(x, bins=bins, density=True, color=BAR, alpha=0.45, edgecolor="white", lw=0.4, zorder=2,
             label="MC")
     g = np.linspace(-4 * sig, 4 * sig, 400)
     ax.plot(g, np.exp(-0.5 * (g / sig) ** 2) / (np.sqrt(2 * np.pi) * sig), color=NEW, lw=1.5, zorder=3,
             label=r"$\sigma_{\rm DM}$")
-    ax.plot([], [], color=CROSS, ls=":", lw=1.2, label=r"$\sigma_{\mathcal{S}}$ crossings")
     ax.plot([], [], color=OLD, ls="--", lw=1.0, label="S23 interval")
     ax.set_xlim(-1.12 * s23, 1.12 * s23)
     ax.set_ylim(0, None)
@@ -80,14 +90,17 @@ def hist_panel(ax, tag, title, legend=True):
     return dict(sig_DM=sig, s23=s23, h_cross=h_cross, sig_mc=x.std())
 
 
-def ratio_panel(ax, rows_by_tag, quantity, title):
-    """Panel (c) (quantity "dm") or (d) ("sp")."""
+def ratio_panel(ax, rows_by_tag, quantity, title, zoom=False):
+    """Panel (c) (quantity "dm") or (d) ("sp"); with zoom, panels (e, f): this work alone, on a
+    linear scale about 1."""
     if quantity == "dm":
-        series = [("new", "q", NEW, "-"), ("cross", "cross_over_mc", CROSS, ":"), ("s23", "s23_over_mc", OLD, "--")]
+        series = [("new", "q", NEW, "-"), ("s23", "s23_over_mc", OLD, "--")]
         error_key = "q_err"
     else:
         series = [("new", "sp_new", NEW, "-"), ("s23", "sp_s23", OLD, "--")]
         error_key = "sp_err"
+    if zoom:
+        series = series[:1]
     for tag, marker, short in [("single", "o", "1C"), ("double", "s", "2C")]:
         rows = rows_by_tag[tag]
         snr = []
@@ -95,24 +108,55 @@ def ratio_panel(ax, rows_by_tag, quantity, title):
         for row in rows:
             snr.append(row["snr"])
             errors.append(row[error_key])
-        x = np.array(snr) + (0.0 if tag == "single" else 3.0)  # 2C shifted right for clarity
+        x = np.array(snr) * (1.0 if tag == "single" else 1.08)  # 2C shifted right for clarity
         for name, key, colour, ls in series:
             y = []
             for row in rows:
                 y.append(row[key])
             y = np.array(y)
             face = colour if tag == "single" else "white"  # 1C filled, 2C open
-            ax.errorbar(x, y, yerr=np.array(errors) * y, color=colour, ls=ls, marker=marker, ms=4.5, mfc=face,
-                        mec=colour, mew=1.0, capsize=0, label=LABELS[name] + ", " + short)
-            if quantity == "dm" and name == "s23":
-                for xi, yi, row in zip(x, y, rows):
-                    if row["s23_at_edge"] > 0.05:  # S23's interval reached the end of the trial DMs
-                        ax.annotate("", xy=(xi, yi * 1.5), xytext=(xi, yi * 1.08),
-                                    arrowprops=dict(arrowstyle="-|>", color=colour, lw=0.9, mutation_scale=7))
+            yerr = np.array(errors) * y
+            # Limits: S23 intervals that reached the end of the trial DMs (lower limits, up arrows),
+            # and, in the zoomed panels, values below the range (down arrows at the bottom edge).
+            up = np.zeros(y.size, bool)
+            down = np.zeros(y.size, bool)
+            if quantity == "dm" and name == "s23" and not zoom:
+                up = np.array([row["s23_at_edge"] > 0.05 for row in rows])
+            if zoom:
+                down = y < ZOOM_LO
+            plain = ~(up | down)
+            y_line = np.where(down, ZOOM_LO + 0.08, y)
+            ax.plot(x, y_line, color=colour, ls=ls, lw=1.0, zorder=3)
+            ax.errorbar(x[plain], y[plain], yerr=yerr[plain], color=colour, ls="none", marker=marker, ms=4.5,
+                        mfc=face, mec=colour, mew=1.0, capsize=0, zorder=4)
+            ax.plot([], [], color=colour, ls=ls, marker=marker, ms=4.5, mfc=face, mec=colour, mew=1.0,
+                    label=LABELS[name] + ", " + short)
+            if up.any():
+                ax.plot(x[up], y[up], ls="none", marker=ARROW_UP, ms=15, mfc=face, mec=colour, mew=1.0, zorder=5)
+            if down.any():
+                ax.plot(x[down], y_line[down], ls="none", marker=ARROW_DOWN, ms=15, mfc=face, mec=colour, mew=1.0,
+                        zorder=5)
+                for xi, yi in zip(x[down], y[down]):
+                    ax.annotate(f"{yi:.2f}", xy=(xi, ZOOM_LO + 0.08), xytext=(-3 if tag == "single" else 3, 11),
+                                textcoords="offset points", fontsize=7, color=colour,
+                                ha="right" if tag == "single" else "left", va="bottom")
     ax.axhline(1, color="0.3", lw=0.8, zorder=1)
-    ax.set_xlim(0, 215)
+    ax.set_xscale("log")
+    ax.set_xlim(4, 260)
+    ax.set_xticks([5, 10, 20, 50, 100, 200])
+    ax.set_xticklabels(["5", "10", "20", "50", "100", "200"])
+    ax.minorticks_off()
+    if zoom:
+        ax.axhspan(0.9, 1.1, color="0.5", alpha=0.12, lw=0, zorder=0)
+        ax.set_ylim(ZOOM_LO, 1.25)
+        ax.grid(True, which="major", lw=0.5, alpha=0.5)
+        ax.set_xlabel("S/N")
+        ax.set_ylabel(r"$\sigma_{\rm DM}/\sigma(d_{\rm fit})$" if quantity == "dm" else
+                      r"$(\sigma_{\mathcal{S}}/\mathcal{S})\,/\,[\sigma(\mathcal{S})/\langle\mathcal{S}\rangle]$")
+        ax.set_title(title, loc="left")
+        return
     ax.set_yscale("log")
-    ax.set_ylim(0.5, 30)
+    ax.set_ylim(0.12, 30)
     ax.set_yticks([0.5, 1, 2, 5, 10, 20])
     ax.set_yticklabels(["0.5", "1", "2", "5", "10", "20"])
     ax.grid(True, which="major", lw=0.5, alpha=0.5)
@@ -134,12 +178,14 @@ def main():
 
     set_pub_col(1)
     set_pub_style(use_latex=False)
-    fig, axs = plt.subplots(2, 2, figsize=pub_grid_figsize(n_rows=2, ncol=1, row_height=2.1))  # rows 30% shorter than before, to take less of the page
+    fig, axs = plt.subplots(3, 2, figsize=pub_grid_figsize(n_rows=3, ncol=1, row_height=2.1))  # rows 30% shorter than before, to take less of the page
     a = hist_panel(axs[0, 0], "single", "(a) One component, S/N = 40")
     b = hist_panel(axs[0, 1], "double", "(b) Two components, S/N = 40", legend=False)
     ratio_panel(axs[1, 0], rows_by_tag, "dm", "(c) DM uncertainty")
     ratio_panel(axs[1, 1], rows_by_tag, "sp", "(d) Structure-parameter uncertainty")
-    axs[1, 0].legend(loc="lower right", bbox_to_anchor=(1.0, 0.2), ncol=2, columnspacing=0.8)
+    ratio_panel(axs[2, 0], rows_by_tag, "dm", "(e) DM uncertainty, this work", zoom=True)
+    ratio_panel(axs[2, 1], rows_by_tag, "sp", "(f) Structure-parameter uncertainty, this work", zoom=True)
+    axs[1, 0].legend(loc="lower right", ncol=2, columnspacing=0.8, fontsize=7)
     print("S/N 40, pc cm^-3: one component", a, "two components", b)
 
     os.makedirs(os.path.join(HERE, "figures"), exist_ok=True)

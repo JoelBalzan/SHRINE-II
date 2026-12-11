@@ -109,6 +109,15 @@ Flags are SHRINE's, with these additions and changes:
   own `generate_profiles.py` have no zap file and always leave out channel 335, so give them `--zap 335`.
 - `--s23_kc`, in `maximise_structure.py`, `maximise_sn.py` and `optimise_dm.py`: choose k_c with S23's procedure alone,
   without the paper's extended search (Appendix 1).
+- `--noise {white,offpulse}`, in `maximise_structure.py` and `optimise_dm.py`: the noise model for sigma_S and
+  sigma_DM. `white` (default) estimates sigma_t^2 from the profile at d_max, so it follows self-noise during a bright
+  burst. `offpulse` uses the full Cov(n) of stationary noise correlated between samples (paper Sec. 5.3), estimated
+  away from the burst by `noise.offpulse_covariance` (Toeplitz, from the tapered biased autocovariance, so always a
+  valid covariance): give `--offpulse FILE.npy` (off-pulse frequency-summed intensity with the same channels, time
+  resolution and scaling as the profiles; one segment per row if 2-D) or `--offpulse_range A B` (samples A to B-1 of
+  the profile at d_max, away from the burst), and optionally `--max_lag` (default min(N - 1, segment length // 4)).
+  Off-pulse data miss self-noise, so the summary file warns if the profile's noise variance at the burst exceeds the
+  off-pulse variance by more than 20%. The summary file records the noise model used (`Noise model:`).
 
 S23's own uncertainties are not computed.
 
